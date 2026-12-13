@@ -456,9 +456,29 @@ def _on_export_live2d_only(self) -> None:
         dlg.close()
 
 
-def _on_export(self) -> None:
+def _on_export(self, *, output_path: "str | Path | None" = None):
+    automation = output_path is not None
+    auto_state: dict = {}
+    if automation:
+        auto_state = {
+            "state": "running",
+            "output_path": str(output_path),
+            "progress": 0,
+            "stage": "",
+            "size": 0,
+            "error": "",
+        }
+        self._automation_export_state = auto_state
+
+    def _auto_fail(message: str):
+        auto_state["state"] = "error"
+        auto_state["error"] = message
+        return auto_state
+
     track = self._active_track()
     if track is None:
+        if automation:
+            return _auto_fail("no active video track")
         if self._has_live2d_actor_clips():
             self._on_export_live2d_only()
         return
@@ -483,6 +503,8 @@ def _on_export(self) -> None:
             bool(t.clips)
             for t in getattr(self, "_live2d_actor_tracks", [])
         )
+        if automation:
+            return _auto_fail(tr("veditor.export.no_source"))
         if has_live2d:
             self._on_export_live2d_only()
         else:
@@ -520,6 +542,8 @@ def _on_export(self) -> None:
         else self._export_zoom_actors_for_track(track)
     )
     if not segments:
+        if automation:
+            return _auto_fail(tr("veditor.export.no_segments"))
         QMessageBox.warning(
             self, tr("veditor.title"), tr("veditor.export.no_segments")
         )
@@ -646,17 +670,26 @@ def _on_export(self) -> None:
     default_name = f"{source_path_for_export.stem}_edited{fmt.extension}"
     default_path = source_path_for_export.parent / default_name
     filter_str = tr(f"veditor.export.filter.{fmt.id}")
-    path, _ = QFileDialog.getSaveFileName(
-        self,
-        tr("veditor.export.dialog_title"),
-        str(default_path),
-        filter_str,
-    )
+    if automation:
+        path = str(output_path)
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            return _auto_fail(f"cannot create output directory: {exc}")
+    else:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("veditor.export.dialog_title"),
+            str(default_path),
+            filter_str,
+        )
     if not path:
         return
     out = Path(path)
     if out.suffix.lower() != fmt.extension:
         out = out.with_suffix(fmt.extension)
+    if automation:
+        auto_state["output_path"] = str(out)
 
     # HDR Phase 2b: when the source is HDR and the container can
     # carry HEVC (mp4 / mov), offer the user a passthrough vs
@@ -672,13 +705,16 @@ def _on_export(self) -> None:
         and fmt.extension in (".mp4", ".mov")
     ):
         label = getattr(hdr_info, "standard_label", "HDR")
-        choice = QMessageBox.question(
-            self,
-            tr("veditor.export.hdr_dialog.title"),
-            tr("veditor.export.hdr_dialog.body", label=label),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
+        if automation:
+            choice = QMessageBox.StandardButton.Yes
+        else:
+            choice = QMessageBox.question(
+                self,
+                tr("veditor.export.hdr_dialog.title"),
+                tr("veditor.export.hdr_dialog.body", label=label),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
         hdr_passthrough = choice == QMessageBox.StandardButton.Yes
 
     from PySide6.QtWidgets import QProgressDialog
@@ -714,13 +750,16 @@ def _on_export(self) -> None:
         # Free user has typography placed but it can't ship in the
         # rendered file. Confirm before stripping so they know why
         # the output looks different from preview.
-        choice = QMessageBox.warning(
-            self,
-            tr("upsell.title"),
-            tr("export.typography.locked.body", count=len(all_actors)),
-            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Ok,
-        )
+        if automation:
+            choice = QMessageBox.StandardButton.Ok
+        else:
+            choice = QMessageBox.warning(
+                self,
+                tr("upsell.title"),
+                tr("export.typography.locked.body", count=len(all_actors)),
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Ok,
+            )
         if choice == QMessageBox.StandardButton.Cancel:
             return
         text_actors_source: list = []
@@ -746,7 +785,7 @@ def _on_export(self) -> None:
     readiness_note = "\n".join(
         part for part in (readiness_note, self._color_audio_export_badge_note(), self._audio_delivery_export_note()) if part
     )
-    if not self._show_export_final_checklist(readiness_note, job_count=1):
+    if not automation and not self._show_export_final_checklist(readiness_note, job_count=1):
         dlg.close()
         return
 
@@ -842,6 +881,8 @@ def _on_export(self) -> None:
             color_note = str(report.get("diagnostics") or "")
         except Exception:
             color_note = ""
+        if automation:
+            return
         handoff_note = self._screenstudio_post_export_handoff_note(p)
         self._show_screenstudio_export_complete_dialog(
             p,
@@ -861,15 +902,40 @@ def _on_export(self) -> None:
             body = msg
         if readiness_note:
             body = f"{body}\n\n{readiness_note}"
+        if automation:
+            return
         QMessageBox.critical(
             self, tr("veditor.export.failed"), body
         )
 
     thread.finished_success.connect(_on_success)
     thread.finished_error.connect(_on_error)
+    if automation:
+        def _auto_progress(cur: int, tot: int) -> None:
+            auto_state["progress"] = int(max(0, min(100, round(100 * cur / max(1, tot)))))
+
+        def _auto_stage(stage_text: str) -> None:
+            auto_state["stage"] = str(stage_text)
+
+        def _auto_done(p, size: int) -> None:
+            auto_state["state"] = "done"
+            auto_state["output_path"] = str(p)
+            auto_state["size"] = int(size)
+            auto_state["progress"] = 100
+
+        def _auto_error(msg: str) -> None:
+            auto_state["state"] = "error"
+            auto_state["error"] = str(msg)
+
+        thread.progress.connect(_auto_progress)
+        thread.stage.connect(_auto_stage)
+        thread.finished_success.connect(_auto_done)
+        thread.finished_error.connect(_auto_error)
     thread.finished.connect(thread.deleteLater)
     self._export_thread = thread  # keep reference
     thread.start()
+    if automation:
+        return auto_state
 
 
 def _on_batch_export(self) -> None:

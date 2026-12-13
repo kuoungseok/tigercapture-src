@@ -253,6 +253,9 @@ class ActionRegistry:
         from app.actions.ppt_namespace import register_ppt_actions
 
         register_ppt_actions(self)
+        from app.actions.export_namespace import register_export_actions
+
+        register_export_actions(self)
         from app.actions.paint_namespace import register_paint_actions
 
         register_paint_actions(self)
