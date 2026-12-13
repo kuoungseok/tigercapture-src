@@ -20,6 +20,7 @@ except Exception:  # pragma: no cover - non-Qt test hosts
 
 TTS_STYLE_BERT_PROVIDER_ID = "style_bert_vits2_sidecar"
 TTS_PROVIDER_ID = TTS_STYLE_BERT_PROVIDER_ID
+TTS_DEFAULT_PROVIDER_ID = "qwen3_tts_local"  # == app.tts_qwen3.QWEN3_PROVIDER_ID (string to avoid import cycles)
 TTS_SCHEMA_VERSION = "tigercapture.tts_setup.v1"
 TTS_SETTINGS_ORG = "TigerCapture"
 TTS_SETTINGS_APP = "TigerCapture"
@@ -28,6 +29,7 @@ TTS_ROOT_SETTINGS_KEY = "tts/style_bert_vits2/root"
 TTS_ENDPOINT_SETTINGS_KEY = "tts/style_bert_vits2/endpoint"
 TTS_AUTO_START_SETTINGS_KEY = "tts/style_bert_vits2/auto_start"
 TTS_KOKORO_ROOT_SETTINGS_KEY = "tts/kokoro/root"
+TTS_QWEN3_ROOT_SETTINGS_KEY = "tts/qwen3/root"
 TTS_GPT_SOVITS_ROOT_SETTINGS_KEY = "tts/gpt_sovits/root"
 TTS_GPT_SOVITS_ENDPOINT_SETTINGS_KEY = "tts/gpt_sovits/endpoint"
 TTS_DEFAULT_ENDPOINT = "http://127.0.0.1:5000"
@@ -286,7 +288,7 @@ def _catalog_install_plan(provider_id: str) -> dict[str, Any]:
 def saved_tts_provider_config() -> dict[str, Any]:
     auto_raw = str(_settings_value(TTS_AUTO_START_SETTINGS_KEY, "false") or "").strip().lower()
     return {
-        "provider_id": _path_text(_settings_value(TTS_SELECTED_PROVIDER_SETTINGS_KEY, TTS_PROVIDER_ID)) or TTS_PROVIDER_ID,
+        "provider_id": _path_text(_settings_value(TTS_SELECTED_PROVIDER_SETTINGS_KEY, TTS_DEFAULT_PROVIDER_ID)) or TTS_DEFAULT_PROVIDER_ID,
         "root": _path_text(_settings_value(TTS_ROOT_SETTINGS_KEY, "")),
         "endpoint": _path_text(_settings_value(TTS_ENDPOINT_SETTINGS_KEY, TTS_DEFAULT_ENDPOINT)) or TTS_DEFAULT_ENDPOINT,
         "auto_start": auto_raw in {"1", "true", "yes", "on"},
@@ -314,7 +316,14 @@ def save_tts_provider_config(
 def _normalize_provider_id(provider_id: str | None = None) -> str:
     raw = str(provider_id or "").strip()
     if not raw:
-        return TTS_PROVIDER_ID
+        return TTS_DEFAULT_PROVIDER_ID
+    try:
+        from app.tts_qwen3 import QWEN3_PROVIDER_ID
+
+        if raw in {QWEN3_PROVIDER_ID, "qwen3", "qwen3_tts", "qwen-tts"}:
+            return QWEN3_PROVIDER_ID
+    except Exception:
+        pass
     try:
         from app.tts_kokoro import KOKORO_PROVIDER_ID
 
@@ -334,6 +343,10 @@ def _normalize_provider_id(provider_id: str | None = None) -> str:
     return raw
 
 
+def _saved_qwen3_root() -> str:
+    return _path_text(_settings_value(TTS_QWEN3_ROOT_SETTINGS_KEY, ""))
+
+
 def _saved_kokoro_root() -> str:
     return _path_text(_settings_value(TTS_KOKORO_ROOT_SETTINGS_KEY, ""))
 
@@ -346,6 +359,12 @@ def _saved_gpt_sovits_endpoint() -> str:
     from app.tts_gpt_sovits import GPT_SOVITS_DEFAULT_ENDPOINT
 
     return _path_text(_settings_value(TTS_GPT_SOVITS_ENDPOINT_SETTINGS_KEY, GPT_SOVITS_DEFAULT_ENDPOINT)) or GPT_SOVITS_DEFAULT_ENDPOINT
+
+
+def save_qwen3_provider_config(root: str | Path = "") -> bool:
+    if root in ("", None):
+        return save_tts_selected_provider("qwen3_tts_local")
+    return _settings_set_value(TTS_QWEN3_ROOT_SETTINGS_KEY, str(Path(root))) and save_tts_selected_provider("qwen3_tts_local")
 
 
 def save_kokoro_provider_config(root: str | Path = "") -> bool:
@@ -378,7 +397,7 @@ def saved_tts_selected_provider(env: Mapping[str, str] | None = None) -> str:
         return _normalize_provider_id(explicit)
     if env is not None and (_path_text(env.get(TTS_ENV_ROOT)) or _path_text(env.get(TTS_ENV_ENDPOINT))):
         return TTS_PROVIDER_ID
-    return _normalize_provider_id(_settings_value(TTS_SELECTED_PROVIDER_SETTINGS_KEY, TTS_PROVIDER_ID))
+    return _normalize_provider_id(_settings_value(TTS_SELECTED_PROVIDER_SETTINGS_KEY, TTS_DEFAULT_PROVIDER_ID))
 
 
 def save_tts_selected_provider(provider_id: str) -> bool:
@@ -530,6 +549,32 @@ def tts_provider_status(
 ) -> dict[str, Any]:
     selected = _normalize_provider_id(provider_id or saved_tts_selected_provider(env))
     try:
+        from app.tts_qwen3 import QWEN3_PROVIDER_ID, qwen3_provider_status
+
+        if selected == QWEN3_PROVIDER_ID:
+            return qwen3_provider_status(env, root=_saved_qwen3_root() or None)
+    except Exception:
+        if selected != TTS_PROVIDER_ID:
+            return {
+                "schema": TTS_SCHEMA_VERSION,
+                "provider_id": selected,
+                "label": selected or "Unknown TTS",
+                "kind": "tts",
+                "configured": False,
+                "installed": False,
+                "available": False,
+                "setup_needed": True,
+                "setup_state": "provider_error",
+                "requires_network": False,
+                "local_first": True,
+                "endpoint": "",
+                "root": {"model_names": [], "missing": ["provider import failed"]},
+                "reason": "Selected TTS provider could not be loaded.",
+                "server_command": [],
+                "supports": [],
+                "license": {},
+            }
+    try:
         from app.tts_kokoro import KOKORO_PROVIDER_ID, kokoro_provider_status
 
         if selected == KOKORO_PROVIDER_ID:
@@ -599,6 +644,13 @@ def tts_server_command(root: str | Path) -> list[str]:
 
 def tts_install_plan(install_root: str | Path | None = None, *, provider_id: str = "") -> dict[str, Any]:
     selected = _normalize_provider_id(provider_id or saved_tts_selected_provider())
+    try:
+        from app.tts_qwen3 import QWEN3_PROVIDER_ID, qwen3_install_plan
+
+        if selected == QWEN3_PROVIDER_ID:
+            return qwen3_install_plan(install_root)
+    except Exception:
+        pass
     try:
         from app.tts_kokoro import KOKORO_PROVIDER_ID, kokoro_install_plan
 
@@ -672,6 +724,13 @@ def tts_install_plan(install_root: str | Path | None = None, *, provider_id: str
 
 def tts_install_execution_gate(install_root: str | Path | None = None, *, provider_id: str = "") -> dict[str, Any]:
     selected = _normalize_provider_id(provider_id or saved_tts_selected_provider())
+    try:
+        from app.tts_qwen3 import QWEN3_PROVIDER_ID, qwen3_install_execution_gate
+
+        if selected == QWEN3_PROVIDER_ID:
+            return qwen3_install_execution_gate(install_root)
+    except Exception:
+        pass
     try:
         from app.tts_kokoro import KOKORO_PROVIDER_ID, kokoro_install_execution_gate
 
@@ -782,6 +841,22 @@ def connect_installed_tts_provider(
 ) -> dict[str, Any]:
     selected = _normalize_provider_id(provider_id or saved_tts_selected_provider())
     try:
+        from app.tts_qwen3 import QWEN3_PROVIDER_ID, connect_installed_qwen3
+
+        if selected == QWEN3_PROVIDER_ID:
+            result = connect_installed_qwen3(root_path)
+            if result.get("ok"):
+                result = {**result, "saved": save_qwen3_provider_config(root_path)}
+            return result
+    except Exception as exc:
+        return {
+            "schema": TTS_SCHEMA_VERSION,
+            "ok": False,
+            "connected": False,
+            "error": f"Could not connect Qwen3-TTS runtime: {exc}",
+            "missing": ["qwen3 provider"],
+        }
+    try:
         from app.tts_kokoro import KOKORO_PROVIDER_ID, connect_installed_kokoro
 
         if selected == KOKORO_PROVIDER_ID:
@@ -827,7 +902,25 @@ def connect_installed_tts_provider(
 
 
 def tts_provider_options(env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
-    rows = [_style_bert_provider_status(env)]
+    rows = []
+    try:
+        from app.tts_qwen3 import qwen3_provider_status
+
+        rows.append(qwen3_provider_status(env, root=_saved_qwen3_root() or None))
+    except Exception as exc:
+        rows.append(
+            {
+                "provider_id": "qwen3_tts_local",
+                "label": "Qwen3-TTS",
+                "available": False,
+                "installed": False,
+                "setup_state": "provider_error",
+                "reason": f"Qwen3-TTS provider could not be loaded: {exc}",
+                "root": {"model_names": [], "missing": ["provider import failed"]},
+                "requires_server": False,
+            }
+        )
+    rows.append(_style_bert_provider_status(env))
     try:
         from app.tts_kokoro import kokoro_provider_status
 
@@ -1029,6 +1122,7 @@ __all__ = [
     "connect_installed_tts_provider",
     "save_gpt_sovits_provider_config",
     "save_kokoro_provider_config",
+    "save_qwen3_provider_config",
     "save_tts_provider_config",
     "save_tts_selected_provider",
     "saved_tts_provider_config",

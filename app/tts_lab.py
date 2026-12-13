@@ -462,6 +462,7 @@ class TtsLabPage(QWidget):
         rows = [dict(row) for row in providers if isinstance(row, dict) and str(row.get("provider_id") or "")]
         rows.sort(
             key=lambda row: (
+                0 if str(row.get("provider_id") or "") == "qwen3_tts_local" else 1,
                 0 if bool(row.get("available")) else 1,
                 0 if bool(row.get("installed")) else 1,
                 0 if not bool(row.get("catalog_only")) else 1,
@@ -748,7 +749,10 @@ class TtsLabPage(QWidget):
 
     def connect_existing(self) -> None:
         provider_id = self._selected_provider_id()
-        if provider_id == "kokoro_local":
+        if provider_id == "qwen3_tts_local":
+            start_dir = Path(__file__).resolve().parents[1] / "external" / "tools" / "tts" / "qwen3-tts"
+            title = "Connect Qwen3-TTS"
+        elif provider_id == "kokoro_local":
             start_dir = Path(__file__).resolve().parents[1] / "external" / "tools" / "tts" / "kokoro"
             title = "Connect Kokoro"
         elif provider_id == "gpt_sovits_sidecar":

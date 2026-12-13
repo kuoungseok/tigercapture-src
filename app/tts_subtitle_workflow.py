@@ -306,6 +306,7 @@ def synthesize_subtitle_rows(
 ) -> list[dict[str, Any]]:
     from app.tts_gpt_sovits import GPT_SOVITS_PROVIDER_ID, synthesize_gpt_sovits_voice
     from app.tts_kokoro import KOKORO_PROVIDER_ID, synthesize_kokoro_voice
+    from app.tts_qwen3 import QWEN3_PROVIDER_ID, synthesize_qwen3_voice
     from app.tts_setup import tts_provider_status
     from app.tts_synthesis import synthesize_style_bert_voice
 
@@ -326,7 +327,15 @@ def synthesize_subtitle_rows(
     selected_provider = str(provider_id or "style_bert_vits2_sidecar")
     for row in source_rows:
         output_path = subtitle_voice_output_path(row, output_dir=output_dir, batch_id=batch)
-        if selected_provider == KOKORO_PROVIDER_ID:
+        if selected_provider == QWEN3_PROVIDER_ID:
+            result = synthesize_qwen3_voice(
+                text=str(row.get("tts_text") or row.get("text") or ""),
+                output_path=output_path,
+                voice=model_name or "Sohee",
+                language=language or str(synthesis_params.get("language") or ""),
+                timeout_s=timeout_s,
+            )
+        elif selected_provider == KOKORO_PROVIDER_ID:
             speed = 1.0
             try:
                 if length is not None and float(length) > 0:
